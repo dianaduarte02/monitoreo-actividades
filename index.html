@@ -278,13 +278,41 @@ function makeActivityForm(a={},index=0){const chosen=typeValues(a.activity_type)
 <div class="full"><label>Tipo de actividad realizada * (podés marcar varias)</label><div class="type-list" data-types>${knownTypes.map(x=>`<label class="type-choice"><input type="checkbox" value="${esc(x)}" ${chosen.includes(x)?'checked':''}> ${esc(x)}</label>`).join('')}<label class="type-choice"><input type="checkbox" value="Otro" ${isOther?'checked':''} onchange="toggleOtherType(this)"> Otro (especificar)</label></div><div data-other-wrap class="${isOther?'':'hidden'}" style="margin-top:9px"><label>Especifique el tipo de actividad *</label><input data-other-input maxlength="200" ${isOther?'required':''} placeholder="Describa el tipo de actividad" value="${esc(otherEntry?otherEntry.slice(6):'')}"></div></div>
 <div><label>Fecha prevista de finalización</label><input data-f="finish_date" type="date" value="${esc(a.finish_date||'')}"></div>
 <div class="full"><label>Descripción y resultados *</label><textarea data-f="description" required>${esc(a.description||'')}</textarea></div>
-<div><label>Foto ANTES (JPG, PNG o WebP, hasta 5 MB)</label><input type="file" accept="image/jpeg,image/png,image/webp" data-upload="evidence_before"><p class="hint">${a.evidence_before?'Foto guardada; podés reemplazarla.':'Opcional'}</p></div>
-<div><label>Foto DESPUÉS (JPG, PNG o WebP, hasta 5 MB)</label><input type="file" accept="image/jpeg,image/png,image/webp" data-upload="evidence_after"><p class="hint">${a.evidence_after?'Foto guardada; podés reemplazarla.':'Opcional'}</p></div>
+<div><label>Foto ANTES (JPG, PNG o WebP; original hasta 5 MB, se comprime a 150 KB)</label><input type="file" accept="image/jpeg,image/png,image/webp" data-upload="evidence_before"><p class="hint">${a.evidence_before?'Foto guardada; podés reemplazarla.':'Opcional'}</p></div>
+<div><label>Foto DESPUÉS (JPG, PNG o WebP; original hasta 5 MB, se comprime a 150 KB)</label><input type="file" accept="image/jpeg,image/png,image/webp" data-upload="evidence_after"><p class="hint">${a.evidence_after?'Foto guardada; podés reemplazarla.':'Opcional'}</p></div>
 </div></div>`}
 function syncActivityCount(){const n=$('activityForms')?.children.length||0;const el=document.querySelector('[name=total_interventions]');if(el)el.value=n;document.querySelectorAll('#activityForms .activity-head b').forEach((b,i)=>b.textContent='Actividad '+(i+1))}
 function addActivity(a){const target=$('activityForms');target.insertAdjacentHTML('beforeend',makeActivityForm(a||{},target.children.length));syncActivityCount()}
 function removeActivity(btn){if($('activityForms').children.length<=1)return toast('La jornada debe tener al menos una actividad.');btn.closest('[data-activity]').remove();syncActivityCount()}
-async function processImage(file){if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>5*1024*1024)throw Error('La fotografía debe ser JPG, PNG o WebP y pesar menos de 5 MB.');const image=await createImageBitmap(file);const scale=Math.min(1,1200/Math.max(image.width,image.height));const canvas=document.createElement('canvas');canvas.width=Math.round(image.width*scale);canvas.height=Math.round(image.height*scale);canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);image.close();return await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',.75))}
+async function processImage(file){
+  // Las fotos originales pueden pesar hasta 5 MB; las evidencias guardadas no superan 150 KiB.
+  const MAX_INPUT_BYTES=5*1024*1024;
+  const MAX_EVIDENCE_BYTES=150*1024;
+  if(!['image/jpeg','image/png','image/webp'].includes(file.type)||file.size>MAX_INPUT_BYTES)
+    throw Error('La fotografía original debe ser JPG, PNG o WebP y pesar como máximo 5 MB.');
+  let image;
+  try{image=await createImageBitmap(file)}catch(_){throw Error('No se pudo abrir esta fotografía. Elegí otra imagen JPG, PNG o WebP.')}
+  try{
+    const canvas=document.createElement('canvas');
+    const ctx=canvas.getContext('2d');
+    if(!ctx)throw Error('Este navegador no permite comprimir imágenes.');
+    const originalMax=Math.max(image.width,image.height);
+    // Se prueban distintos tamaños y calidades, siempre sin agrandar la imagen original.
+    for(const maxSide of [1600,1280,1024,900,768,640,512,384,256]){
+      const scale=Math.min(1,maxSide/originalMax);
+      const width=Math.max(1,Math.round(image.width*scale));
+      const height=Math.max(1,Math.round(image.height*scale));
+      canvas.width=width;canvas.height=height;
+      ctx.drawImage(image,0,0,width,height);
+      for(const quality of [.85,.75,.65,.55,.45,.35]){
+        const blob=await new Promise(resolve=>canvas.toBlob(resolve,'image/jpeg',quality));
+        if(!blob)throw Error('No se pudo comprimir la fotografía.');
+        if(blob.size<=MAX_EVIDENCE_BYTES)return blob;
+      }
+    }
+    throw Error('No se pudo reducir la fotografía a 150 KB. Probá con otra imagen.');
+  }finally{image.close()}
+}
 async function uploadEvidence(file,jid,aid,field){const blob=await processImage(file);if(inCloud()){const path=`${jid}/${aid}/${field}_${uid()}.jpg`;const r=await client.storage.from('activity-evidence').upload(path,blob,{contentType:'image/jpeg',upsert:false});if(r.error)throw r.error;return 'storage:'+path}return await new Promise((resolve,reject)=>{const rd=new FileReader();rd.onload=()=>resolve(rd.result);rd.onerror=()=>reject(Error('No se pudo leer la fotografía'));rd.readAsDataURL(blob)})}
 function addDemoHistory(jid,action,details){history.push({id:uid(),journey_id:jid,action,details,changed_at:new Date().toISOString(),actor:profile?.display_name||'Modo demostración'})}
 function limpiarDatosUbicacion(){const f=$('journeyForm')?.elements;if(!f)return;f.street.value='';f.neighborhood.value='';f.place_name.value='';++geocodeSeq;}
